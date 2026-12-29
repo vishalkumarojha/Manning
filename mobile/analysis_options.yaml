@@ -1,0 +1,4 @@
+# Keep Dart analyzer diagnostics enabled without the generated template's absent lint dependency.
+analyzer:
+  language:
+    strict-casts: false

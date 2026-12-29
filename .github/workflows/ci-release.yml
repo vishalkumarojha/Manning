@@ -62,6 +62,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/manning/test"
           cp -r mobile/test "$RUNNER_TEMP/manning/test"
           cp mobile/pubspec.yaml "$RUNNER_TEMP/manning/pubspec.yaml"
+          cp mobile/analysis_options.yaml "$RUNNER_TEMP/manning/analysis_options.yaml"
           sed -i '/<application/i\            <uses-permission android:name="android.permission.INTERNET" />' "$RUNNER_TEMP/manning/android/app/src/main/AndroidManifest.xml"
           sed -i 's/android:label="manning"/android:label="Manning"/' "$RUNNER_TEMP/manning/android/app/src/main/AndroidManifest.xml"
       - name: Analyze, test and build

@@ -12,6 +12,7 @@ from .security import flagged,model_action,clean_text
 from .cloud import CloudStore, session
 from .workflows import inbox_proposals,job_candidates,auto_prepare,ics
 from . import planner as adaptive
+from . import discovery
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 class ChatInput(BaseModel): message:str=Field(min_length=1,max_length=4000)
 class ApprovalInput(BaseModel): approve:bool
@@ -70,6 +71,13 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
             return db.mutate(sync_state)
         except ImportError:raise HTTPException(503,'Install local/requirements.txt first')
         except Exception as e:raise HTTPException(502,'Google sync failed: '+type(e).__name__)
+    def run_discovery():
+        sync='disabled'
+        if db.read().get('google_autosync'):
+            try:do_google_sync();sync='completed'
+            except Exception:sync='failed; check OAuth'
+        scan=do_scan()
+        return db.mutate(lambda s:discovery.build(s,scan,sync))
     def run_automation(scan=True):
         scan_result=do_scan() if scan else None
         s=db.read();drafts={};model_drafts=0
@@ -91,6 +99,9 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
             while True:
                 await asyncio.sleep(900)
                 settings=db.read()
+                if discovery.due(settings):
+                    try:await asyncio.to_thread(run_discovery)
+                    except Exception:db.mutate(lambda s:log(s,'Daily discovery failed; retry on next tick'))
                 if settings.get('automation',{}).get('enabled'):await asyncio.to_thread(run_automation,True)
                 elif settings.get('autoscan'):await asyncio.to_thread(do_scan)
                 if settings.get('google_autosync'):
@@ -163,6 +174,7 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
         handle=session.set((token,user))
         try:
             s=db.read();result={}
+            if discovery.due(s):result['discovery']=run_discovery()
             if s.get('google_autosync'):result['google']=do_google_sync()
             if s.get('automation',{}).get('enabled') or s.get('autoscan'):result['scan']=do_scan()
             if s.get('automation',{}).get('enabled'):
@@ -208,6 +220,17 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
             return {'draft':text(result['reply'],8000),'mode':'LLM','needs_review':True}
         except Exception:
             raise HTTPException(503,'Configured LLM unavailable. Start the local model and retry, or enter answers manually.')
+    @app.get('/api/discovery')
+    def discovery_status():
+        s=db.read();return {'enabled':s.get('discovery_enabled',False),'latest':s.get('daily_discovery')}
+    @app.post('/api/discovery/settings')
+    def discovery_settings(p:dict):
+        def save(s):
+            s['discovery_enabled']=p.get('enabled') is True
+            return {'enabled':s['discovery_enabled']}
+        return db.mutate(save)
+    @app.post('/api/discovery/run')
+    def discovery_run():return run_discovery()
     @app.get('/api/recommendations')
     def recommendations():
         s=db.read();ranked=[dict(job=j,**score(j,s['profile'],s.get('feedback',{}))) for j in s['jobs'] if j['status']=='Discovered' and not flagged(j,('title','description','company'))]

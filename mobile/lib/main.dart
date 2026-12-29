@@ -174,11 +174,21 @@ class _WorkspaceState extends State<Workspace> {
   }
   List<Widget> jobsView() => [
     heading('Opportunities', 'Personalized matches and application history.'),
+    if (state['daily_discovery'] is Map)
+      card('Daily shortlist · 10 AM IST', '${state['daily_discovery']['day']} · ${state['daily_discovery']['total_matches']} matching records. Portal imports and alerts only.'),
+    FilledButton(onPressed: busy ? null : () => post('/api/discovery/run'), child: const Text('Refresh daily shortlist')),
+    OutlinedButton(onPressed: busy ? null : () => post('/api/discovery/settings', {'enabled': state['discovery_enabled'] != true}), child: Text(state['discovery_enabled'] == true ? 'Disable daily shortlist' : 'Enable daily shortlist')),
     ...recommendations.map((r) {
       final j = r['job'] as Map;
       return card(str(j['title']), '${j['company']} · ${r['score']}% match',
         extra: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(str(j['description']), maxLines: 5, overflow: TextOverflow.ellipsis),
+          if (Uri.tryParse(str(j['url']))?.scheme == 'https')
+            OutlinedButton(onPressed: () async {
+              if (!await launchUrl(Uri.parse(str(j['url'])), mode: LaunchMode.externalApplication) && mounted) {
+                setState(() => error = 'Cannot open job link.');
+              }
+            }, child: const Text('Open job listing')),
           OutlinedButton(onPressed: busy ? null : () => confirm('Prepare application?', '${j['title']} at ${j['company']}',
             () => post('/api/proposals', {'kind': 'prepare_job', 'payload': {'job_id': j['id']}})), child: const Text('Propose application'))
         ]));
