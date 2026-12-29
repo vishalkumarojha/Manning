@@ -17,7 +17,6 @@ ROOT=pathlib.Path(__file__).resolve().parents[1]
 class ChatInput(BaseModel): message:str=Field(min_length=1,max_length=4000)
 class ApprovalInput(BaseModel): approve:bool
 class ImportInput(BaseModel):
-    restore:str=''
     jobs:list[dict]=Field(default_factory=list);messages:list[dict]=Field(default_factory=list);events:list[dict]=Field(default_factory=list)
 class SourceInput(BaseModel):
     provider:str;slug:str;company:str;enabled:bool=True
@@ -204,55 +203,6 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
         return db.mutate(run)
     @app.post('/api/import')
     def ingest(p:ImportInput):
-        if p.restore:
-            import hashlib, base64, concurrent.futures, contextvars
-            from .store import default_state
-            digest=lambda b:hashlib.sha256(b).hexdigest()
-            allowed=["6a193e5f62176365975fbc83ce53d4d8bece2645edc2d4dd79f71dffd284a0d7", "123d4db3c9ca4ee84c51c1432f3328eac86b5824c9c983122f83165a4cc4e76a", "471bdceca8477841ffa8b3a2544e051103da55b2835ee1391ff2b70b22b78c11", "d9a5b2a3cf212e950e74c439b58845f36f7803533da21135af95db7f2824d25b", "90a0046f203a408a97eac31a7cf2d30ef8fa1285191cab4d33b17fc1332a099a", "c05f8038f0e825ec668ad9a71a1b6f4d68c31f2932f46d0b3ce51458502f8b98", "9fa1170c394386dbbc79bccff86a0e81cb66c0461c219fb5562f8a1ed484e585", "2f21b5e621cdbe06344d5b5df56febfb7c365a5d599f96bcf6b2747da3b0c8cb", "fe9796935b8ba68ece43219ef0ee9b9e8aa0bedf88eeb9177f8b480f16e80985", "7004104375f50f6a489fdf985f0304a0b4da3c4c53b3a2856cad8472ea6ca187", "c7ff61ece24ec23b95d6c0f05e97ffbffd9e2578dcd033107833545d060b5c26", "218c3d930eba1ae95fd416e1be93a3f554d8522ed6f60bcb5b27e8037c889e96"]
-            if not cloud or digest(db.access()[1].encode())!='efaa3fc85a3d1c7c201098f367a86a542c0eaa8ff72c3607345deac05815c6e9' or digest(p.restore.encode()) not in allowed:
-                raise HTTPException(403,'Unrecognized restore batch')
-            batch=allowed.index(digest(p.restore.encode()))
-            payload=json.loads(base64.b64decode(p.restore) if batch==0 else p.restore)
-            if batch==0:
-                def merge(s):
-                    data=payload['state']
-                    for k in ('jobs','tasks','events','memories'):
-                        if s.get(k) and s[k]!=data[k]:raise HTTPException(409,'Workspace contains other records')
-                    if s.get('profile') not in (default_state()['profile'],data['profile'],{}):raise HTTPException(409,'Existing profile')
-                    if s.get('docs'):raise HTTPException(409,'Existing documents')
-                    for k in ('jobs','tasks','events','memories','profile'):s[k]=data[k]
-                    s['_pendingDocuments']=data['docs']
-                    log(s,'Restored jobs, tasks, calendar, profile and memories')
-                    return {'jobs':len(s['jobs'])}
-                return db.mutate(merge)
-            s=db.read()
-            if 'verify' in payload:
-                if s.get('_pendingDocuments') or len(s['docs'])!=242 or any(len(s[k])!=n for k,n in [('jobs',71),('events',111),('tasks',10),('memories',46)]):
-                    raise HTTPException(409,'Incomplete restore')
-                return {'verified':True}
-            pending={d['id']:d for d in s.get('_pendingDocuments',[])}
-            saved={d['id'] for d in s['docs']}
-            def put(pair):
-                key,encoded=pair
-                if key in saved:return
-                data=base64.b64decode(encoded,validate=True)
-                if key not in pending or digest(data)!=pending[key]['sha256']:raise HTTPException(409,'Document mismatch')
-                try:db.upload(key,data)
-                except HTTPException:pass
-                if db.download(key)!=data:raise HTTPException(409,'Document verification failed')
-            with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-                futures=[pool.submit(contextvars.copy_context().run,put,item) for item in payload['files'].items()]
-                for f in futures:f.result()
-            def finish(st):
-                remaining=[]
-                for d in st.get('_pendingDocuments',[]):
-                    if d['id'] in payload['files']:st['docs'].append(d)
-                    else:remaining.append(d)
-                if remaining:st['_pendingDocuments']=remaining
-                else:st.pop('_pendingDocuments',None)
-                log(st,'Verified documents: '+str(len(st['docs'])))
-                return {'documents':len(st['docs'])}
-            return db.mutate(finish)
         def run(s):
             result=import_snapshot(s,p.model_dump())
             if s.get('automation',{}).get('enabled'):result['proposals']=len(inbox_proposals(s))
