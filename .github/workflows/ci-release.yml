@@ -5,6 +5,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_android:
+        description: Publish a tested, persistently signed Android release (skip deployment)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -103,7 +108,7 @@ jobs:
   release:
     name: Publish tested release
     needs: [tests, android]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.android.outputs.signed == 'true'
+    if: github.ref == 'refs/heads/main' && needs.android.outputs.signed == 'true' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_android))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -131,7 +136,7 @@ jobs:
   deploy:
     name: Optional authenticated Vercel production deployment
     needs: tests
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.publish_android
     runs-on: ubuntu-latest
     environment: production
     steps:
