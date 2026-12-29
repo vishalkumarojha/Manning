@@ -11,3 +11,9 @@ data/
 .venv/
 !.env.example
 local/*_token.json
+
+# Android signing keys
+*.jks
+*.keystore
+*.p12
+*.pfx
