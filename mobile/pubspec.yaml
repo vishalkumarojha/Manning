@@ -1,7 +1,7 @@
 name: manning
 description: Manning private Android client
 publish_to: none
-version: 0.4.1+401
+version: 0.4.2+402
 environment:
   sdk: '>=3.5.0 <4.0.0'
 dependencies:

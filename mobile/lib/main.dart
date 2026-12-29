@@ -6,7 +6,7 @@ import 'api.dart';
 void main() => runApp(const ManningApp());
 const _endpoint = String.fromEnvironment('MANNING_API_URL', defaultValue: 'https://personalized-manning.vercel.app');
 const _releases = 'https://github.com/vishalkumarojha/Manning/releases/latest';
-const _version = String.fromEnvironment('MANNING_VERSION', defaultValue: '0.4.1');
+const _version = String.fromEnvironment('MANNING_VERSION', defaultValue: '0.4.2');
 List<Map<String, dynamic>> records(dynamic value) => value is List
     ? value.whereType<Map>().map((x) => Map<String, dynamic>.from(x)).toList()
     : [];
@@ -23,12 +23,27 @@ class ManningApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Manning', debugShowCheckedModeBanner: false,
-    theme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xff326553),
-      brightness: Brightness.light, scaffoldBackgroundColor: const Color(0xfff5f7f4)),
-    darkTheme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xff326553),
-      brightness: Brightness.dark),
+    theme: palette(false), darkTheme: palette(true),
     home: const Workspace(),
   );
+  ThemeData palette(bool dark) {
+    final scheme = ColorScheme.fromSeed(seedColor: const Color(0xff6c63ff),
+      brightness: dark ? Brightness.dark : Brightness.light,
+      primary: Color(dark ? 0xffbebaff : 0xff5044ca),
+      surface: Color(dark ? 0xff25253e : 0xffffffff),
+      onSurface: Color(dark ? 0xffffffff : 0xff2c3e50));
+    return ThemeData(colorScheme: scheme,
+      scaffoldBackgroundColor: Color(dark ? 0xff121212 : 0xfff8f9fa),
+      cardTheme: CardThemeData(color: scheme.surface.withAlpha(228), surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22))),
+      filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(
+        minimumSize: const Size(48,50), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)))),
+      inputDecorationTheme: InputDecorationTheme(filled:true, fillColor:scheme.surface,
+        contentPadding: const EdgeInsets.all(16),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(15),borderSide:BorderSide.none)),
+      navigationBarTheme: NavigationBarThemeData(backgroundColor:scheme.surface,
+        height:70, indicatorColor:scheme.primaryContainer));
+  }
 }
 
 class Workspace extends StatefulWidget {
@@ -109,7 +124,7 @@ class _WorkspaceState extends State<Workspace> {
       const SizedBox(height: 4), Text(subtitle, style: Theme.of(context).textTheme.bodyMedium),
     ]));
   Widget card(String title, String subtitle, {Widget? trailing, Widget? extra}) => Card(
-    elevation: 0, margin: const EdgeInsets.only(bottom: 10),
+    elevation: 2, shadowColor: Colors.black12, margin: const EdgeInsets.only(bottom: 10),
     child: Padding(padding: const EdgeInsets.all(15), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -133,8 +148,14 @@ class _WorkspaceState extends State<Workspace> {
       ])
     ]));
   List<Widget> todayView() => [
-    heading('Your day', 'Tasks, appointments and decisions in one place.'),
-    card('Pending approvals', str(today['pending'] ?? 0), trailing: const Icon(Icons.fact_check_outlined)),
+    shortcuts(),
+    section('Today'),
+    Material(color:Theme.of(context).colorScheme.surface.withAlpha(215),borderRadius:BorderRadius.circular(22),
+      child:Padding(padding:const EdgeInsets.symmetric(vertical:16),child:Row(children:[
+        metric('Tasks',records(today['tasks']).length),
+        metric('Events',records(today['events']).length),
+        metric('Approvals',today['pending'] ?? 0)
+      ]))),
     section('Tasks'), if (records(today['tasks']).isEmpty) const Text('No open tasks.'),
     ...records(today['tasks']).map(task),
     section('Upcoming appointments'), ...records(today['events']).map(event),
@@ -193,7 +214,7 @@ class _WorkspaceState extends State<Workspace> {
             () => post('/api/proposals', {'kind': 'prepare_job', 'payload': {'job_id': j['id']}})), child: const Text('Propose application'))
         ]));
     }),
-    section('Application history'), ...records(state['jobs']).map((j) => card(str(j['title']), '${j['company']} · ${j['status']}'))
+    section('Application history'), ...records(state['jobs']).map((j) => card(str(j['title']), str(j['company']), extra: badge(str(j['status']))))
   ];
   List<Widget> moreView() => [
     heading('Workspace', 'Your connected information and app settings.'),
@@ -211,25 +232,109 @@ class _WorkspaceState extends State<Workspace> {
     }), child: const Text('Sign out'))
   ];
 
+  Widget metric(String name, Object value) => Expanded(child:Column(children:[
+    Text('$value', style: TextStyle(color:Theme.of(context).colorScheme.primary,fontSize:25,fontWeight:FontWeight.bold)),
+    Text(name,textAlign:TextAlign.center,style:const TextStyle(fontSize:13))
+  ]));
+
+  Widget badge(String status) {
+    final color = switch(status.toLowerCase()) {
+      'offer' => Colors.green, 'interview' => Colors.orange,
+      'rejected' => Colors.red, _ => Colors.blue
+    };
+    return Container(padding: const EdgeInsets.symmetric(horizontal:12, vertical:5),
+      decoration: BoxDecoration(color:color.withAlpha(35),borderRadius: BorderRadius.circular(10)),
+      child:Text(status,style:TextStyle(fontWeight:FontWeight.w600,
+        color:Theme.of(context).brightness == Brightness.dark ? color.shade200 : color.shade900)));
+  }
+
+  Widget shortcuts() {
+    const icons = [Icons.auto_awesome, Icons.calendar_month, Icons.work, Icons.folder_open];
+    const colors = [Color(0xffe0525a),Color(0xff93600b),Color(0xff00857c),Color(0xff5363bd)];
+    return LayoutBuilder(builder:(context,box) {
+      final cols = box.maxWidth < 320 || MediaQuery.textScalerOf(context).scale(14)>17 ? 2 : 4;
+      return Wrap(spacing:8,runSpacing:8,children:List.generate(4,(i) =>
+        SizedBox(width:(box.maxWidth-8*(cols-1))/cols,child:Material(
+          color:Theme.of(context).colorScheme.surface,borderRadius:BorderRadius.circular(16),
+          child:InkWell(borderRadius:BorderRadius.circular(16),onTap:()=>setState(()=>tab=i+1),
+            child:Padding(padding:const EdgeInsets.symmetric(vertical:14),child:Column(children:[
+              CircleAvatar(backgroundColor:colors[i].withAlpha(28),child:Icon(icons[i],
+                color:Theme.of(context).brightness==Brightness.dark ? Colors.white : colors[i])),
+              const SizedBox(height:8), Text(['Ask AI','Planner','Jobs','More'][i],textAlign:TextAlign.center,
+                style:const TextStyle(fontSize:13,fontWeight:FontWeight.w600))
+            ])))))));
+    });
+  }
+
+  void searchWorkspace() {
+    final items = <Widget Function()>[];
+    final labels = <String>[];
+    void add(String label, Widget Function() build) { labels.add(label.toLowerCase()); items.add(build); }
+    for(final t in records(state['tasks'])) { add(str(t['title']),()=>card(str(t['title']), 'Task · ${str(t['due'])}')); }
+    for(final j in records(state['jobs'])) { add('${j['title']} ${j['company']}',()=>card(str(j['title']),str(j['company']),extra:badge(str(j['status'])))); }
+    for(final d in records(state['docs'])) { add(str(d['name']),()=>card(str(d['name']),'Document')); }
+    var query = '';
+    showModalBottomSheet<void>(context:context,isScrollControlled:true,useSafeArea:true,
+      builder:(c)=>StatefulBuilder(builder:(c,update) {
+        final matches = [for(var i=0;i<labels.length;i++) if(labels[i].contains(query)) i];
+        return Padding(padding:EdgeInsets.fromLTRB(16,16,16,MediaQuery.viewInsetsOf(c).bottom),
+          child:Column(children:[
+            TextField(autofocus:true,onChanged:(v)=>update(()=>query=v.trim().toLowerCase()),
+              decoration:InputDecoration(hintText:'Search workspace',prefixIcon:const Icon(Icons.search),
+                suffixIcon:IconButton(icon:const Icon(Icons.close),onPressed:()=>Navigator.pop(c)))),
+            const SizedBox(height:12),
+            Expanded(child:matches.isEmpty ? const Center(child:Text('No results')) :
+              ListView.builder(itemCount:matches.length,itemBuilder:(_,i)=>items[matches[i]]()))
+          ]));
+      }));
+  }
+
   @override
   Widget build(BuildContext context) {
     final signedIn = api != null && state.isNotEmpty;
     return Scaffold(
-      appBar: AppBar(title: const Text('Manning'), actions: [
-        if (signedIn) IconButton(onPressed: busy ? null : () => run(refresh), icon: const Icon(Icons.refresh), tooltip: 'Refresh')
-      ]),
-      body: SafeArea(child: ListView(padding: const EdgeInsets.all(20), children: [
+      body: DecoratedBox(decoration:BoxDecoration(gradient:LinearGradient(begin:Alignment.topLeft,end:Alignment.bottomRight,colors:Theme.of(context).brightness==Brightness.dark ? const [Color(0xff1a1a2e),Color(0xff16213e)] : const [Color(0xfff2f4f7),Color(0xffd5dae0)])),child:SafeArea(child: ListView(key:ValueKey(signedIn ? tab : -1),children:[
+        Container(padding:const EdgeInsets.fromLTRB(20,22,16,24),
+          decoration:const BoxDecoration(gradient:LinearGradient(colors:[Color(0xff232349),Color(0xff5044ca),Color(0xff00c4db)],
+            begin:Alignment.topLeft,end:Alignment.bottomRight,stops:[0,.75,1]),
+            borderRadius:BorderRadius.vertical(bottom:Radius.circular(30))),
+          child:Column(children:[
+            Row(children:[
+              Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                const Text('Manning',style:TextStyle(color:Colors.white,fontWeight:FontWeight.w600,letterSpacing:1)),
+                const SizedBox(height:4),
+                Text(!signedIn ? 'Welcome back' : tab==0 ? (DateTime.now().hour<12 ? 'Good morning' : DateTime.now().hour<17 ? 'Good afternoon' : 'Good evening') : titles[tab],
+                  style:const TextStyle(color:Colors.white,fontSize:26,fontWeight:FontWeight.bold))
+              ])),
+              if(signedIn) IconButton(onPressed:busy ? null : ()=>run(refresh),icon:const Icon(Icons.refresh,color:Colors.white),tooltip:'Refresh'),
+              if(signedIn) IconButton(onPressed:()=>setState(()=>tab=4),tooltip:'Workspace settings',
+                icon:const CircleAvatar(backgroundColor:Colors.white,child:Icon(Icons.person_outline,color:Color(0xff5044ca))))
+            ]),
+            if(signedIn && tab==0) ...[
+              const SizedBox(height:20),
+              Material(color:Colors.white,borderRadius:BorderRadius.circular(15),child:InkWell(
+                onTap:searchWorkspace,borderRadius:BorderRadius.circular(15),
+                child:const Padding(padding:EdgeInsets.all(14),child:Row(children:[
+                  Icon(Icons.search,color:Color(0xff526271)),SizedBox(width:10),
+                  Expanded(child:Text('Search tasks, jobs and documents',style:TextStyle(color:Color(0xff526271))))
+                ]))))
+            ]
+          ])),
+        Padding(padding:const EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         if (busy) const LinearProgressIndicator(),
         if (error != null) Card(child: Padding(padding: const EdgeInsets.all(12), child: Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)))),
         if (!signedIn) ...[
           heading('Your personal workspace', 'Sign in to sync your Android and desktop experience.'),
-          TextField(controller: endpoint, keyboardType: TextInputType.url, decoration: const InputDecoration(labelText: 'Manning server (HTTPS)')),
-          TextField(controller: email, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email')),
-          TextField(controller: password, obscureText: true, decoration: const InputDecoration(labelText: 'Password')),
+          ExpansionTile(tilePadding: EdgeInsets.zero,title: const Text('Server settings'),children:[TextField(controller: endpoint, keyboardType: TextInputType.url, decoration: const InputDecoration(labelText: 'Manning server (HTTPS)'))]),
+          const SizedBox(height:12),
+          TextField(controller: email, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(prefixIcon: Icon(Icons.mail_outline), labelText: 'Email')),
+          const SizedBox(height:12),
+          TextField(controller: password, obscureText: true, decoration: const InputDecoration(prefixIcon: Icon(Icons.lock_outline), labelText: 'Password')),
           const SizedBox(height: 18), FilledButton(onPressed: busy ? null : signIn, child: const Text('Sign in'))
         ] else ...(switch (tab) {0 => todayView(), 1 => assistantView(), 2 => plannerView(), 3 => jobsView(), _ => moreView()})
-      ])),
-      bottomNavigationBar: signedIn ? NavigationBar(selectedIndex: tab, onDestinationSelected: (i) => setState(() => tab = i),
+        ]))
+      ]))),
+      bottomNavigationBar: signedIn ? NavigationBar(animationDuration:const Duration(milliseconds:200),labelBehavior:NavigationDestinationLabelBehavior.onlyShowSelected,selectedIndex: tab, onDestinationSelected: (i) => setState(() => tab = i),
         destinations: List.generate(titles.length, (i) => NavigationDestination(
           icon: Icon([Icons.today_outlined, Icons.auto_awesome, Icons.calendar_month_outlined, Icons.work_outline, Icons.more_horiz][i]), label: titles[i]))) : null,
     );
