@@ -1,4 +1,4 @@
-import asyncio, contextlib, os, re, json, pathlib, datetime as dt
+import asyncio, contextlib, os, re, json, pathlib, datetime as dt, hmac
 from typing import Any
 from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, UploadFile, File, Request
@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from .store import Store,uid,now,log
 from .domain import *
 from .llm import Model
+from .security import flagged,model_action,clean_text
 from .cloud import CloudStore, session
 from .workflows import inbox_proposals,job_candidates,auto_prepare,ics
 from . import planner as adaptive
@@ -43,7 +44,19 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
         def finish(s):s['last_scan']=dict(date=now(),results=results);log(s,'Public board scan finished');return s['last_scan']
         return db.mutate(finish)
     def do_google_sync():
-        if cloud:raise HTTPException(409,'Run authorized local Google connector and import its snapshot. Cloud OAuth is not configured.')
+        if cloud:
+            from .cloud_google import configured,snapshot
+            if db.access()[1]!=os.getenv('MANNING_CRON_USER_ID'):raise HTTPException(403,'Google connection belongs to the configured owner')
+            if not configured():raise HTTPException(409,'Cloud Google OAuth not configured')
+            try:
+                payload=snapshot()
+                def save(s):
+                    result=import_snapshot(s,payload)
+                    if s.get('planner_auto') and (not s.get('planner_plan') or s['planner_plan'].get('fingerprint')!=adaptive.fingerprint(s)):
+                        result['planner']=adaptive.generate(s)['id']
+                    return result
+                return db.mutate(save)
+            except Exception:raise HTTPException(502,'Cloud Google sync failed; verify OAuth and quotas')
         if not (ROOT/'local'/'token.json').exists():raise HTTPException(409,'Complete local Google OAuth first: python local/sync.py --google')
         try:
             from local.sync import google_sync as sync, QUERY
@@ -88,7 +101,7 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
         try:yield
         finally:
             if task:task.cancel();await asyncio.gather(task,return_exceptions=True)
-    app=FastAPI(title='Personalized Manning API',version='0.4.0',lifespan=life);app.state.db=db
+    app=FastAPI(title='Personalized Manning API',version='0.4.1',lifespan=life);app.state.db=db
     @app.middleware('http')
     async def local_boundary(request:Request,call_next):
         host=request.url.hostname
@@ -96,7 +109,7 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
         origin=request.headers.get('origin')
         if origin and urlsplit(origin).netloc != request.url.netloc:return JSONResponse({'detail':'Cross-origin access blocked'},status_code=403)
         handle=None
-        if cloud and request.url.path.startswith('/api/') and request.url.path not in ('/api/health','/api/auth/login','/api/auth/refresh','/api/auth/logout'):
+        if cloud and request.url.path.startswith('/api/') and request.url.path not in ('/api/health','/api/auth/login','/api/auth/refresh','/api/auth/logout','/api/cron/tick'):
             auth=request.headers.get('authorization','')
             token=auth[7:] if auth.startswith('Bearer ') else request.cookies.get('manning_access')
             try:user=await asyncio.to_thread(db.verify,token)
@@ -133,7 +146,41 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
     @app.exception_handler(DomainError)
     async def domain_error(req,exc):return JSONResponse(status_code=400,content={'detail':str(exc)})
     @app.get('/api/health')
-    def health():return {'status':'ok','database':'supabase' if cloud else 'sqlite','version':'0.4.0','mode':'cloud' if cloud else 'local'}
+    def health():return {'status':'ok','database':'supabase' if cloud else 'sqlite','version':'0.4.1','mode':'cloud' if cloud else 'local'}
+    @app.post('/api/cron/tick')
+    def cron_tick(req:Request):
+        # Single-user cloud scheduled job; no broad database service-role credential.
+        secret=os.getenv('MANNING_CRON_SECRET','')
+        supplied=req.headers.get('authorization','')
+        if not cloud or len(secret)<32 or not hmac.compare_digest(supplied,'Bearer '+secret):raise HTTPException(403,'Cloud scheduler not authorized')
+        owner=os.getenv('MANNING_CRON_USER_ID','')
+        email=os.getenv('MANNING_CRON_USER_EMAIL','')
+        password=os.getenv('MANNING_CRON_USER_PASSWORD','')
+        if not all((owner,email,password)):raise HTTPException(503,'Cloud scheduler account not configured')
+        auth=db.auth('password',{'email':email,'password':password});token=auth['access_token']
+        user=db.verify(token)
+        if user!=owner:raise HTTPException(403,'Cloud scheduler account mismatch')
+        handle=session.set((token,user))
+        try:
+            s=db.read();result={}
+            if s.get('google_autosync'):result['google']=do_google_sync()
+            if s.get('automation',{}).get('enabled') or s.get('autoscan'):result['scan']=do_scan()
+            if s.get('automation',{}).get('enabled'):
+                # Scheduled work is deterministic; never burns AI quota or sends mail.
+                def prepare(st):
+                    actions=inbox_proposals(st);jobs=auto_prepare(st,{j['id']:'Verify eligibility, compensation and tailored documents. '+', '.join(r['reasons']) for j,r in job_candidates(st,st.get('automation',{}).get('min_score',60))})
+                    return {'inbox_proposals':len(actions),'job_proposals':len(jobs)}
+                result['automation']=db.mutate(prepare)
+            def replan(st):
+                if st.get('planner_auto') and (not st.get('planner_plan') or st['planner_plan'].get('fingerprint')!=adaptive.fingerprint(st)):
+                    return adaptive.generate(st)['id']
+            result['planner']=db.mutate(replan)
+            return {'ok':True,'result':result}
+        finally:session.reset(handle)
+    @app.get('/api/security')
+    def security():
+        s=db.read()
+        return {'quarantined_messages':sum(flagged(m,('subject','body','from')) for m in s['messages']),'quarantined_jobs':sum(flagged(j,('title','description','company')) for j in s['jobs']),'approval_required':True,'model_external_actions':False}
     @app.get('/api/model')
     def model_status():return llm.status()
     @app.get('/api/state')
@@ -155,6 +202,7 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
     @app.post('/api/jobs/{id}/draft')
     def draft(id:str):
         s=db.read();j=find(s,'jobs',id)
+        if flagged(j,('title','description','company')):raise HTTPException(409,'Job quarantined for security review')
         try:
             result=llm.ask('Draft concise, truthful application answers and a cover-letter draft for the selected job. Do not invent qualifications or submit anything. Return reply only, no actions.',{'job':{k:j[k] for k in ('title','company','location','description','source')},'profile':s['profile'],'approved_memory':memory_context(s,j['title']+' '+j['description'])})
             return {'draft':text(result['reply'],8000),'mode':'LLM','needs_review':True}
@@ -162,7 +210,7 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
             raise HTTPException(503,'Configured LLM unavailable. Start the local model and retry, or enter answers manually.')
     @app.get('/api/recommendations')
     def recommendations():
-        s=db.read();ranked=[dict(job=j,**score(j,s['profile'],s.get('feedback',{}))) for j in s['jobs'] if j['status']=='Discovered']
+        s=db.read();ranked=[dict(job=j,**score(j,s['profile'],s.get('feedback',{}))) for j in s['jobs'] if j['status']=='Discovered' and not flagged(j,('title','description','company'))]
         return sorted(ranked,key=lambda j:j['score'],reverse=True)
     @app.post('/api/preferences/feedback')
     def feedback(p:FeedbackInput):
@@ -350,13 +398,18 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
         return db.mutate(run)
     @app.get('/api/integrations')
     def integrations():
-        return {'google':{'credentials_present':not cloud and (ROOT/'local'/'credentials.json').exists(),'token_present':not cloud and (ROOT/'local'/'token.json').exists(),'scope':'read-only Gmail snippets and primary calendar','requires_local_oauth':True,'mail_send_authorized':not cloud and (ROOT/'local'/'mail_token.json').exists(),'calendar_write_authorized':not cloud and (ROOT/'local'/'calendar_token.json').exists()},'phone':{'mode':'selected JSON or text import','native_companion':False},'job_portals':{'mode':'public board scan or approved alert import','authenticated_scraping':False}}
+        from .cloud_google import configured
+        hosted=cloud and db.access()[1]==os.getenv('MANNING_CRON_USER_ID') and configured()
+        return {'google':{'credentials_present':not cloud and (ROOT/'local'/'credentials.json').exists(),'token_present':bool(hosted or (not cloud and (ROOT/'local'/'token.json').exists())),'scope':'read-only Gmail snippets and primary calendar','requires_local_oauth':not cloud,'hosted_read_only':bool(hosted),'mail_send_authorized':not cloud and (ROOT/'local'/'mail_token.json').exists(),'calendar_write_authorized':not cloud and (ROOT/'local'/'calendar_token.json').exists()},'phone':{'mode':'selected JSON or text import','native_companion':False},'job_portals':{'mode':'public board scan or approved alert import','authenticated_scraping':False}}
     @app.post('/api/integrations/google/sync')
     def google_sync():return do_google_sync()
     @app.put('/api/integrations/google/autosync')
     def google_autosync(p:dict):
-        if cloud:raise HTTPException(409,'Google background sync requires the local connector')
-        if p.get('enabled') is True and not (ROOT/'local'/'token.json').exists():raise HTTPException(409,'Complete local Google OAuth first')
+        if cloud:
+            from .cloud_google import configured
+            if db.access()[1]!=os.getenv('MANNING_CRON_USER_ID'):raise HTTPException(403,'Google connection belongs to the configured owner')
+            if not configured():raise HTTPException(409,'Configure cloud Google OAuth first')
+        if not cloud and p.get('enabled') is True and not (ROOT/'local'/'token.json').exists():raise HTTPException(409,'Complete local Google OAuth first')
         def run(s):s['google_autosync']=p.get('enabled') is True;log(s,'Google background sync '+('enabled' if s['google_autosync'] else 'disabled'));return {'enabled':s['google_autosync'],'interval_minutes':15}
         return db.mutate(run)
     @app.post('/api/documents')
@@ -381,11 +434,47 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
             from urllib.parse import quote
             return Response(db.download(doc['id']),media_type='application/octet-stream',headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote(doc['name'])})
         return FileResponse(files/doc['id'],filename=doc['name'],media_type='application/octet-stream')
+    def resume_source(doc_id):
+        doc=find(db.read(),'docs',doc_id)
+        if not doc['name'].lower().endswith('.pdf'):raise DomainError('Select an original PDF résumé')
+        return db.download(doc_id) if cloud else (files/doc_id).read_bytes()
+    @app.get('/api/jobs/{job_id}/resume/{doc_id}')
+    def resume_inspect(job_id:str,doc_id:str):
+        from .resume import inspect_template,ResumeError
+        job=find(db.read(),'jobs',job_id)
+        try:return inspect_template(resume_source(doc_id),job['description'])
+        except ResumeError as exc:raise DomainError(str(exc))
+    @app.post('/api/jobs/{job_id}/resume/{doc_id}/preview')
+    def resume_preview(job_id:str,doc_id:str,p:dict):
+        from .resume import render,ResumeError
+        find(db.read(),'jobs',job_id)
+        try:output=render(resume_source(doc_id),p.get('edits'),p.get('sourceSha256'))
+        except ResumeError as exc:raise DomainError(str(exc))
+        return Response(output,media_type='application/pdf',headers={'Content-Disposition':'inline; filename="resume-preview.pdf"'})
+    @app.post('/api/jobs/{job_id}/resume/{doc_id}/save')
+    def resume_save(job_id:str,doc_id:str,p:dict):
+        from .resume import render,ResumeError
+        if p.get('approved') is not True:raise DomainError('Review the preview and explicitly approve the document')
+        job=find(db.read(),'jobs',job_id)
+        try:output=render(resume_source(doc_id),p.get('edits'),p.get('sourceSha256'))
+        except ResumeError as exc:raise DomainError(str(exc))
+        id=uid()
+        name=re.sub(r'[^A-Za-z0-9 _.-]','',job['company']+' - '+job['title'])[:120]+' - Resume.pdf'
+        if cloud:db.upload(id,output)
+        else:
+            path=files/id;path.write_bytes(output);path.chmod(0o600)
+        def save(s):
+            j=find(s,'jobs',job_id)
+            d=dict(id=id,name=name,size=len(output),date=now(),sourceDocumentId=doc_id,jobId=job_id,kind='tailored-resume')
+            s['docs'].append(d);j.setdefault('resumeDraftIds',[]).append(id)
+            log(s,'Approved tailored résumé saved; application submission requires separate approval')
+            return d
+        return db.mutate(save)
     @app.post('/api/chat')
     def chat(p:ChatInput):
-        s=db.read();ranked=sorted([dict(id=j['id'],title=j['title'],company=j['company'],location=j['location'],status=j['status'],**score(j,s['profile'],s.get('feedback',{}))) for j in s['jobs']],key=lambda j:j['score'],reverse=True)[:12]
+        s=db.read();ranked=sorted([dict(id=j['id'],title=j['title'],company=j['company'],location=j['location'],status=j['status'],**score(j,s['profile'],s.get('feedback',{}))) for j in s['jobs'] if not flagged(j,('title','description','company'))],key=lambda j:j['score'],reverse=True)[:12]
         # Bounded context; never reveal credentials, file contents, or whole inbox to a model.
-        context={'profile':s['profile'],'memory':memory_context(s,p.message),'conversation':s['chats'][-6:],'jobs':ranked,'application_history':[{k:j.get(k) for k in ('id','title','company','status','trackerStatus','deadline','appliedAt','nextAction','resumeName')} for j in relevant_records(s['jobs'],p.message,('title','company','status','notes'),18)],'job_descriptions':[{'id':j['id'],'description':j['description'][:2200]} for j in s['jobs'] if j['id'] in {r['id'] for r in ranked[:5]}],'messages':[{k:m.get(k) for k in ('id','subject','category','date')} for m in s['messages'][-15:]],'tasks':relevant_records(sorted(s['tasks'],key=lambda t:(t.get('done',False),t.get('due') or '9999')),p.message,('title','notes'),15),'events':relevant_records(sorted(s['events'],key=lambda e:(e['start'][:10]<dt.datetime.now(dt.timezone.utc).date().isoformat(),e['start'])),p.message,('title','type'),12),'documents':relevant_records(s['docs'],p.message,('name',),15),'today':now()}
+        context={'profile':s['profile'],'memory':memory_context(s,p.message),'conversation':s['chats'][-6:],'jobs':ranked,'application_history':[{k:j.get(k) for k in ('id','title','company','status','trackerStatus','deadline','appliedAt','nextAction','resumeName')} for j in relevant_records(s['jobs'],p.message,('title','company','status','notes'),18)],'job_descriptions':[{'id':j['id'],'description':j['description'][:2200]} for j in s['jobs'] if j['id'] in {r['id'] for r in ranked[:5]}],'messages':[{k:m.get(k) for k in ('id','subject','category','date')} for m in s['messages'][-15:] if not flagged(m,('subject','body','from'))],'tasks':relevant_records(sorted(s['tasks'],key=lambda t:(t.get('done',False),t.get('due') or '9999')),p.message,('title','notes'),15),'events':relevant_records(sorted(s['events'],key=lambda e:(e['start'][:10]<dt.datetime.now(dt.timezone.utc).date().isoformat(),e['start'])),p.message,('title','type'),12),'documents':relevant_records(s['docs'],p.message,('name',),15),'today':now()}
         mode='local rules';actions=[]
         try:
             answer=llm.ask(p.message,context);reply=text(answer['reply'],8000);actions=answer.get('actions',[])[:4];mode='LLM'
@@ -404,16 +493,18 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
             elif any(w in q for w in ('task','to-do','todo','deadline')):
                 tasks=sorted([t for t in s['tasks'] if not t['done']],key=lambda t:t.get('due') or '9999');reply='Open tasks:\n'+'\n'.join('• '+t['title']+(' — '+t['due'] if t.get('due') else '') for t in tasks[:12])
             elif any(w in q for w in ('job','recommend','opening','apply')):
-                available=[j for j in ranked if j['status']=='Discovered'][:5];reply=('Top locally ranked jobs:\n'+'\n'.join(f"• {j['title']} — {j['company']} ({j['score']}% heuristic match)" for j in available)) if available else 'No discovered jobs yet. Add a public career board or import job alerts.'
+                available=[j for j in ranked if j['status']=='Discovered' and not flagged(j,('title','description','company'))][:5];reply=('Top locally ranked jobs:\n'+'\n'.join(f"• {j['title']} — {j['company']} ({j['score']}% heuristic match)" for j in available)) if available else 'No discovered jobs yet. Add a public career board or import job alerts.'
             elif any(w in q for w in ('inbox','email','interview','assessment')):
                 a=smart_actions(s);reply=('Items to review:\n'+'\n'.join('• '+x['title'] for x in a[:8])) if a else 'No job-related inbox actions available. Sync or import messages first.'
             elif 'calendar' in q or 'schedule' in q:reply='Calendar: '+('; '.join(e['title']+' — '+e['start'] for e in sorted([e for e in s['events'] if e['start'][:10]>=dt.datetime.now(dt.timezone.utc).date().isoformat()],key=lambda e:e['start'])[:8]) or 'No imported events.')
-            else:reply=f"Local summary: {len(s['jobs'])} jobs, {sum(not t['done'] for t in s['tasks'])} open tasks, {len(s['events'])} calendar events, {len(smart_actions(s))} inbox actions. My configured model is offline. Start Ollama or your local OpenAI-compatible provider for free-form conversation."
+            else:reply=f"Local summary: {len(s['jobs'])} jobs, {sum(not t['done'] for t in s['tasks'])} open tasks, {len(s['events'])} calendar events, {len(smart_actions(s))} inbox actions. My configured model is offline. Configure an approved cloud or local model for free-form conversation."
         def run(st):
             proposals=[]
             for a in actions:
                 try:
-                    if isinstance(a,dict) and isinstance(a.get('payload'),dict):proposals.append(propose(st,a.get('kind'),a['payload']))
+                    safe=model_action(a,p.message)
+                    if safe:proposals.append(propose(st,safe['kind'],safe['payload']))
+                    else:log(st,'Blocked unsafe model action')
                 except DomainError:continue
             st['chats'].extend([dict(role='user',content=p.message,date=now()),dict(role='assistant',content=reply,mode=mode,proposalIds=[a['id'] for a in proposals],date=now())]);st['chats']=st['chats'][-100:]
             return dict(reply=reply,mode=mode,proposals=proposals)

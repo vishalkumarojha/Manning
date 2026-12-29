@@ -10,7 +10,7 @@ if os.getenv('MANNING_MODE')=='supabase' and os.getenv('SUPABASE_URL') and os.ge
     app.mount('/',create_app(background=False))
 else:
     @app.get('/api/health')
-    def health():return {'status':'configuration_required','mode':'setup','database':'not connected','version':'0.4.0'}
+    def health():return {'status':'configuration_required','mode':'setup','database':'not connected','version':'0.4.1'}
     @app.api_route('/api/{path:path}',methods=['GET','POST','PUT','PATCH','DELETE'])
     def setup(path:str):return JSONResponse({'detail':'Connect and configure Supabase before using the hosted application'},status_code=503)
     app.mount('/',StaticFiles(directory=Path(__file__).parent/'public',html=True),name='web')

@@ -40,24 +40,93 @@ jobs:
         run: python tests/http_flow.py
       - name: Reject tracked private data
         run: python scripts/check_private.py
+  android:
+    name: Flutter Android tests and APK
+    runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+          channel: stable
+      - name: Prepare native Android project
+        run: |
+          flutter create --platforms=android --org com.vishalkumarojha --project-name manning "$RUNNER_TEMP/manning"
+          cp -r mobile/lib/. "$RUNNER_TEMP/manning/lib/"
+          rm -rf "$RUNNER_TEMP/manning/test"
+          cp -r mobile/test "$RUNNER_TEMP/manning/test"
+          cp mobile/pubspec.yaml "$RUNNER_TEMP/manning/pubspec.yaml"
+          sed -i '/<application/i\            <uses-permission android:name="android.permission.INTERNET" />' "$RUNNER_TEMP/manning/android/app/src/main/AndroidManifest.xml"
+          sed -i 's/android:label="manning"/android:label="Manning"/' "$RUNNER_TEMP/manning/android/app/src/main/AndroidManifest.xml"
+      - name: Analyze, test and build
+        run: |
+          cd "$RUNNER_TEMP/manning"
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build apk --release
+      - name: Sign with persistent release key when configured
+        id: sign
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/apk"
+          apk="$RUNNER_TEMP/manning/build/app/outputs/flutter-apk/app-release.apk"
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            cp "$apk" "$RUNNER_TEMP/apk/Manning-testing.apk"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          umask 077
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/manning-release.jks"
+          trap 'rm -f "$RUNNER_TEMP/manning-release.jks"' EXIT
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" sign --ks "$RUNNER_TEMP/manning-release.jks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASSWORD --key-pass env:KEY_PASSWORD --out "$RUNNER_TEMP/apk/Manning.apk" "$apk"
+          "$signer" verify "$RUNNER_TEMP/apk/Manning.apk"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manning-android
+          path: ${{ runner.temp }}/apk/*.apk
+          retention-days: 7
   release:
     name: Publish tested release
-    needs: tests
-    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: [tests, android]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.android.outputs.signed == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Package tracked source only
-        run: |
-          python scripts/check_private.py
-          git archive --format=zip --prefix=Personalized-Manning/ HEAD > Manning-${GITHUB_REF_NAME}.zip
-          sha256sum Manning-${GITHUB_REF_NAME}.zip > SHA256SUMS.txt
-      - name: Create GitHub release
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: manning-android
+      - name: Package and publish new app version
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" "Manning-${GITHUB_REF_NAME}.zip" SHA256SUMS.txt --title "Manning $GITHUB_REF_NAME" --generate-notes --verify-tag
+        run: |
+          set -euo pipefail
+          python scripts/check_private.py
+          version="$(python -c 'import json,re;v=json.load(open("package.json"))["version"];assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",v);print("v"+v)')"
+          if gh release view "$version" >/dev/null 2>&1; then
+            echo "Release $version already exists; bump package.json for the next release."
+            exit 0
+          fi
+          git archive --format=zip --prefix=Personalized-Manning/ HEAD > "Manning-$version.zip"
+          sha256sum "Manning-$version.zip" Manning.apk > SHA256SUMS.txt
+          gh release create "$version" "Manning-$version.zip" Manning.apk SHA256SUMS.txt --target "$GITHUB_SHA" --title "Manning $version" --generate-notes
   deploy:
     name: Optional authenticated Vercel production deployment
     needs: tests
@@ -71,6 +140,7 @@ jobs:
           node-version: '22'
       - name: Deploy only if project credentials are configured
         env:
+          VERCEL_CLI_VERSION: ${{ vars.VERCEL_CLI_VERSION }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
@@ -79,6 +149,6 @@ jobs:
             echo "Vercel secrets not configured; deployment skipped."
             exit 0
           fi
-          npx --yes vercel@latest pull --yes --environment=production --token="$VERCEL_TOKEN"
-          npx --yes vercel@latest build --prod --token="$VERCEL_TOKEN"
-          npx --yes vercel@latest deploy --prebuilt --prod --token="$VERCEL_TOKEN"
+          npx --yes vercel@"${VERCEL_CLI_VERSION:?Set reviewed CLI version}" pull --yes --environment=production
+          npx --yes vercel@"$VERCEL_CLI_VERSION" build --prod
+          npx --yes vercel@"$VERCEL_CLI_VERSION" deploy --prebuilt --prod --skip-domain

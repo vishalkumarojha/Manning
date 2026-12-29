@@ -2,6 +2,7 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urlsplit,urlunsplit
 from .store import uid,now,log
+from .security import flagged,suspicious
 class DomainError(Exception): pass
 def text(v,limit=12000): return str(v or '').strip()[:limit]
 def valid_url(v):
@@ -42,6 +43,7 @@ def add_job(s,data):
     j=job_from(data)
     for old in s['jobs']:
         if (j['url'] and j['url']==old['url']) or key(j)==key(old):return old,False
+    if flagged(j,('title','description','company')):j['securityFlag']='Needs security review';log(s,'Suspicious job text quarantined')
     s['jobs'].append(j);log(s,'Discovered '+j['title']+' at '+j['company']);return j,True
 def find(s,group,id):
     for item in s[group]:
@@ -65,7 +67,9 @@ def import_snapshot(s,payload):
         if not subject:continue
         ext=text(data.get('externalId'),300);sender=text(data.get('from'),500);date=text(data.get('date'),100);body=text(data.get('body'))
         if any((ext and m.get('externalId')==ext) or (m['subject'],m['from'],m['date'])==(subject,sender,date) for m in s['messages']):continue
-        category=classify(subject,body);m=dict(id=uid(),externalId=ext,subject=subject,from_=sender,date=date or now(),body=body,source=text(data.get('source'),100) or 'Import',category=category,reviewed=False);m['from']=m.pop('from_');m.update({k:text(data.get(k),2000) for k in ('deadline','event_start','event_end','meetingUrl','threadId') if data.get(k)});s['messages'].append(m);totals['messages']+=1
+        category=classify(subject,body);m=dict(id=uid(),externalId=ext,subject=subject,from_=sender,date=date or now(),body=body,source=text(data.get('source'),100) or 'Import',category=category,reviewed=False);m['from']=m.pop('from_');m.update({k:text(data.get(k),2000) for k in ('deadline','event_start','event_end','meetingUrl','threadId') if data.get(k)});
+        if flagged(m,('subject','body','from')):m['securityFlag']='Needs security review';log(s,'Suspicious message quarantined')
+        s['messages'].append(m);totals['messages']+=1
     for data in payload.get('events',[]):
         title=text(data.get('title'),300)
         ext=text(data.get('externalId'),300);gid=text(data.get('googleEventId'),300);cal=text(data.get('calendarId'),300)
@@ -102,6 +106,7 @@ def propose(s,kind,payload):
                 if (start.tzinfo is None)!=(end.tzinfo is None) or end<start:raise DomainError('Invalid event times')
     elif kind=='prepare_job':
         j=find(s,'jobs',payload.get('job_id'))
+        if flagged(j,('title','description','company')):raise DomainError('Job requires security review; create a verified clean listing manually')
         if j['status'] not in ('Discovered','Pending approval'):raise DomainError('Job cannot be prepared in its current state')
         ids=payload.get('documentIds',[])
         if not isinstance(ids,list) or any(not isinstance(i,str) for i in ids):raise DomainError('Invalid documents')
@@ -147,7 +152,10 @@ def confirm_submission(s,id,receipt):
 def smart_actions(s):
     result=[]
     for m in s['messages']:
-        if m.get('reviewed') or m['category']=='Other':continue
+        if m.get('reviewed'):continue
+        if flagged(m,('subject','body','from')):
+            result.append(dict(message_id=m['id'],title='Suspicious content — manual review',category='Security review',description='No automatic proposals or scheduling from this message.'));continue
+        if m['category']=='Other':continue
         typ=m['category']
         if typ in ('Interview','Assessment'):result.append(dict(message_id=m['id'],title='Review '+typ.lower()+': '+m['subject'],category=typ,description='Confirm the date and deadline from the source before scheduling.'))
         elif typ=='Receipt':result.append(dict(message_id=m['id'],title='Match receipt: '+m['subject'],category=typ,description='Review and match to the correct approved application.'))

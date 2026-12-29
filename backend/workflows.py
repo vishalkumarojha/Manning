@@ -2,6 +2,7 @@
 import re, datetime as dt
 from .domain import DomainError,text,valid_url,score,propose,find
 from .store import now,log
+from .security import flagged
 def email_address(value):
     value=text(value,320)
     if not re.fullmatch(r'[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+',value):raise DomainError('A verified employer application email is required')
@@ -23,7 +24,7 @@ def inbox_proposals(s):
     created=[]
     for msg in s['messages']:
         cat=msg['category'];key='inbox:'+msg['id']
-        if msg.get('reviewed') or cat=='Other' or any(a.get('automation_key')==key for a in s['approvals']):continue
+        if flagged(msg,('subject','body','from')) or msg.get('reviewed') or cat=='Other' or any(a.get('automation_key')==key for a in s['approvals']):continue
         due=msg.get('deadline','')
         data={'title':f'{cat}: {msg["subject"]}','priority':'high' if cat in ('Interview','Assessment') else 'normal','source_message_id':msg['id'],'due':due}
         try:
@@ -36,7 +37,7 @@ def inbox_proposals(s):
     return created
 def job_candidates(s,min_score=60):
     queued={a['payload'].get('job_id') for a in s['approvals'] if a['kind']=='prepare_job'}
-    candidates=[(j,score(j,s['profile'],s.get('feedback',{}))) for j in s['jobs'] if j['status']=='Discovered' and j['id'] not in queued]
+    candidates=[(j,score(j,s['profile'],s.get('feedback',{}))) for j in s['jobs'] if j['status']=='Discovered' and j['id'] not in queued and not flagged(j,('title','description','company'))]
     return [item for item in sorted(candidates,key=lambda x:x[1]['score'],reverse=True) if item[1]['score']>=min_score][:min(10,max(1,int(s['profile'].get('target',10))))]
 def auto_prepare(s,drafts):
     made=[]

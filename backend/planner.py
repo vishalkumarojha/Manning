@@ -4,6 +4,7 @@ import hashlib,json,re
 from zoneinfo import ZoneInfo
 from .domain import DomainError,text
 from .store import now,uid,log
+from .security import flagged
 TZ=ZoneInfo('Asia/Kolkata')
 MIN=dt.timedelta(minutes=1)
 MONTHS='January February March April May June July August September October November December'.split()
@@ -53,6 +54,7 @@ N=r'(\d{1,3}(?:\.\d+)?|one|two|three|four|five|six|seven|eight)'
 U=r'(weeks?|days?|hours?|minutes?)'
 def extract_mail(m):
     """Bounded extraction: no invented exact date/time; expiry and opening windows are distinct."""
+    if flagged(m,('subject','body','from')):return None
     subject=m.get('subject',''); raw=m.get('body',''); body=subject+'\n'+re.split(r'\n(?:On .+ wrote:|-----Original Message-----|From: .+\nSent:)',raw,maxsplit=1,flags=re.I)[0]
     base=parse_time(m.get('date')) or parse_time(now())
     category=m.get('category','')

@@ -1,0 +1,4 @@
+# Manning Android
+Native Flutter client; not a WebView. Uses the existing HTTPS FastAPI / Supabase session, keeps cookies only in memory, and requires cloud configuration before login. The native screens cover Today, Assistant, Planner, Jobs, tasks, inbox, approvals, and the document list. PDF editing currently uses the desktop web interface. The update button opens authenticated GitHub Releases; there is no silent updater or notification listener yet.
+
+CI generates the Android project from the pinned Flutter SDK, overlays the source, tests, and builds an APK. To publish a stable signed APK, configure GitHub Actions secrets `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Keep the same signing key for every future release. Do not install the temporary CI debug build as a permanent app; it uses a nonstable signing key.
