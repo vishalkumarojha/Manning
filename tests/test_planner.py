@@ -49,6 +49,9 @@ class PlannerTests(unittest.TestCase):
         p=planner(s,BASE);self.assertFalse(p['blocks']);self.assertTrue(p['review'])
         s['messages'][1]['date']='2031-12-28T10:00:00+05:30'
         self.assertTrue(planner(s,BASE)['blocks'])
+    def test_distinct_roles_same_thread(self):
+        s=default_state();s['messages']=[msg('a','Assignment','Deadline Jan 2. You have been shortlisted for the Full Stack Internship.',thread='same'),msg('b','Assignment','Deadline Jan 2. You have been shortlisted for the AI Internship.',date='2031-12-29T08:01:00+05:30',thread='same')]
+        p=planner(s,BASE);self.assertEqual(len({b['sourceId'] for b in p['blocks']}),2)
     def test_all_day_busy_and_transparent(self):
         s=default_state();s['messages']=[msg('a','Assignment','Due Dec 29 at 21:00 IST.')]
         s['events']=[dict(id='e',title='All-day',start='2031-12-29',end='2031-12-30',allDay=True)]

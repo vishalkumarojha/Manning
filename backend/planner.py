@@ -99,11 +99,12 @@ def extract_mail(m):
         if match:fixed=parse_mail_date(match.group(1),match.group(2),base,match.group(3))
     role=re.search(r'shortlisted for the\s+([^\n.]{5,100})',body,re.I)
     if role:subject=subject+' — '+role.group(1).strip()
-    return dict(status='Needs review' if not due and not fixed else 'Pending',title=subject,kind=kind,source='Gmail' if m.get('source')=='Gmail' else m.get('source','Message'),sourceId=m['id'],threadId=m.get('threadId',''),jobRefs=job_refs(body),received=iso(base),deadline=iso(due),confidence=confidence,evidence=evidence or 'No reliable explicit deadline found',minutes=min(720,length or (120 if kind in ('Assessment','Assignment') else 60)),durationEstimated=not bool(length),openingWindow=opens,fixed=iso(fixed),fixedEnd=iso(fixed_end),notes='Keep assessment links closed until ready.' if opens else '')
+    return dict(status='Needs review' if not due and not fixed else 'Pending',title=subject,kind=kind,source='Gmail' if m.get('source')=='Gmail' else m.get('source','Message'),sourceId=m['id'],threadId=m.get('threadId',''),roleKey=role.group(1).strip().casefold() if role else '',jobRefs=job_refs(body),received=iso(base),deadline=iso(due),confidence=confidence,evidence=evidence or 'No reliable explicit deadline found',minutes=min(720,length or (120 if kind in ('Assessment','Assignment') else 60)),durationEstimated=not bool(length),openingWindow=opens,fixed=iso(fixed),fixedEnd=iso(fixed_end),notes='Keep assessment links closed until ready.' if opens else '')
 def job_refs(body):return sorted(set(re.findall(r'\b(?:job|req(?:uisition)?|application)\s*(?:id|reference|number|#)\s*[:#]?\s*([A-Z0-9-]{4,})\b',body,re.I)))
 def same_thread(a,b):
     if not a.get('threadId') or a['threadId']!=b.get('threadId'):return False
     # Conflicting job IDs can never close a newer invitation.
+    if a.get('roleKey') and b.get('roleKey') and a['roleKey']!=b['roleKey']:return False
     x,y=set(a.get('jobRefs',[])),set(b.get('jobRefs',[]))
     return not (x and y and not x&y)
 def inputs(s):
