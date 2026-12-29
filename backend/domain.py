@@ -78,7 +78,7 @@ def import_snapshot(s,payload):
         if not existing:existing=next((e for e in s['events'] if e['title']==title and e['start']==start),None)
         from .workflows import meeting_link,extract_meeting
         event=dict(externalId=ext,title=title,start=start,end=text(data.get('end'),60),notes=text(data.get('notes')),source=text(data.get('source'),100) or 'Import',meetingUrl=meeting_link(data.get('meetingUrl')) if data.get('meetingUrl') else extract_meeting(data.get('notes','')),location=text(data.get('location'),300),type=text(data.get('type'),50) or 'Meeting')
-        for k in ('calendarId','calendar','googleEventId','status','transparency','my_response_status','allDay'): 
+        for k in ('calendarId','calendar','googleEventId','status','transparency','my_response_status','allDay'):
             if k in data:event[k]=data[k]
         if data.get('source')=='Google Calendar':event['publishStatus']='Published'
         if existing:

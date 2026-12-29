@@ -43,14 +43,14 @@ def parse_mail_date(value, clock, base, timezone=None):
         return dt.datetime.combine(date,t,zone).astimezone(TZ)
     except ValueError:return None
 def duration_number(value):
-    return int(value) if value.isdigit() else {'one':1,'two':2,'three':3,'four':4,'five':5,'six':6,'seven':7,'eight':8}.get(value.lower(),0)
+    return float(value) if re.fullmatch(r'\d+(?:\.\d+)?',value) else {'one':1,'two':2,'three':3,'four':4,'five':5,'six':6,'seven':7,'eight':8}.get(value.lower(),0)
 def duration_match(body,pattern):
     m=re.search(pattern,body,re.I)
     if not m:return 0
     n=duration_number(m.group(1));unit=m.group(2).lower()
-    return n*(1440 if unit.startswith('day') else 60 if unit.startswith('hour') else 1)
-N=r'(\d{1,3}|one|two|three|four|five|six|seven|eight)'
-U=r'(days?|hours?|minutes?)'
+    return int(n*(10080 if unit.startswith('week') else 1440 if unit.startswith('day') else 60 if unit.startswith('hour') else 1))
+N=r'(\d{1,3}(?:\.\d+)?|one|two|three|four|five|six|seven|eight)'
+U=r'(weeks?|days?|hours?|minutes?)'
 def extract_mail(m):
     """Bounded extraction: no invented exact date/time; expiry and opening windows are distinct."""
     subject=m.get('subject',''); raw=m.get('body',''); body=subject+'\n'+re.split(r'\n(?:On .+ wrote:|-----Original Message-----|From: .+\nSent:)',raw,maxsplit=1,flags=re.I)[0]
@@ -64,19 +64,30 @@ def extract_mail(m):
     evidence='Source deadline field' if due else ''
     # Anchor month/day to received year (including Jan rollover); date-only is provisional day-end.
     if not due:
-        pat=rf'(?:deadline(?:\s+is)?|due(?:\s+on|\s+by)?|complete(?:\s+it)?\s+by|submit(?:\s+it)?\s+by|expires?(?:\s+on)?|no later than|before)\s*[:\-]?\s*({DATE_PATTERN})(?:\s*(?:at|,)?\s*({TIME_PATTERN})(?:\s*(IST|UTC|GMT))?)?'
+        pat=rf'(?:deadline(?:\s+is)?|due(?:\s+on|\s+by)?|complete(?:\s+it)?\s+by|submit(?:\s+it)?\s+by|expires?(?:\s+on)?|no later than|before|send(?:\s+it)?(?:\s+on\s+your\s+page)?\s+by)\s*[:\-]?\s*(?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+)?({DATE_PATTERN})(?:\s*(?:at|,)?\s*({TIME_PATTERN})(?:\s*(IST|UTC|GMT|India time))?)?'
         found=re.search(pat,body,re.I)
         if found:
             due=parse_mail_date(*found.groups()[:2],base,found.group(3))
             if due:confidence='Explicit time' if found.group(2) and found.group(3) else 'Approximate';evidence=found.group(0)
+    # Relative deadlines anchored to provider receipt, not today's date.
+    if not due:
+        rel=duration_match(body,rf'(?:no later than|within|due in)\s+{N}\s*{U}\s+(?:from now|from receiving|after receiving|of receipt)')
+        if rel:due=base+rel*MIN;confidence='Approximate';evidence='Relative deadline from received timestamp'
+        elif re.search(r'\bdue tomorrow\b',body,re.I):
+            due=dt.datetime.combine(base.date()+dt.timedelta(days=1),dt.time(23,59),TZ);confidence='Approximate';evidence='Due tomorrow (relative to receipt)'
     unopened=duration_match(body,rf'(?:valid(?:\s+for)?|expires?\s+in|available\s+for|within)\s+{N}\s*{U}(?=\s*(?:from|of|after)\s+(?:recei|invitation|email)|[.!,;\n]|\s*$)')
     # Also explicit "invitation remains valid for seven days".
     if not due and unopened:
         due=base+unopened*MIN;confidence='Approximate';evidence='Invitation validity relative to received timestamp'
     opens=duration_match(body,rf'{N}[-\s]*{U}\s*(?:completion\s+)?(?:window|countdown)')
-    if not opens:opens=duration_match(body,rf'(?:within|have)\s+{N}\s*{U}(?=[^.\n]{{0,90}}(?:after|once|when)\s+(?:you\s+)?(?:open|start|click|launch))')
+    if not opens:opens=duration_match(body,rf'(?:within|have)\s+{N}\s*{U}(?=[^.\n]{{0,90}}(?:after|once|when|of)\s+(?:you\s+)?(?:open|start|click|launch))')
     if opens and not re.search(r'open|click|launch|start',body,re.I):opens=0
-    length=opens or duration_match(body,rf'(?:duration(?:\s+is)?|takes?|time limit(?:\s+is)?|allow(?:ed)?|approximately|estimated|set aside)\s*[:\-]?\s*{N}\s*{U}')
+    length=opens or duration_match(body,rf'(?:duration(?:\s+is)?|takes?(?:\s+about)?|time limit(?:\s+is)?|allow(?:ed)?|approximately|estimated|set aside(?:\s+at least)?)\s*[:\-]?\s*{N}\s*{U}')
+    # A multi-section test is not bounded by its first section. Sum explicitly enumerated durations.
+    sections=re.findall(r'(?:takes?|takes about|typically takes)\s+(\d+)\s*minutes?\b',body,re.I)
+    reserve=duration_match(body,rf'set aside(?:\s+at least)?\s+{N}\s*{U}')
+    if sections and len(sections)>1:length=max(length,sum(map(int,sections)),reserve)
+    elif reserve:length=max(length,reserve)
     if not length:length=duration_match(body,rf'{N}[-\s]*{U}\s+(?:assessment|project|assignment|test|coding challenge)')
     # A window triggered on opening is never treated as a deadline from receipt.
     if opens and unopened==opens and evidence.startswith('Invitation validity'):due=None;confidence='Review';evidence='Opening starts a countdown; invitation expiry not known'
@@ -86,6 +97,8 @@ def extract_mail(m):
     if not fixed and re.search(r'booking confirmed|appointment confirmed|confirmed booking|scheduled (?:for|on)',body,re.I):
         match=re.search(rf'(?:scheduled (?:for|on)|booking confirmed(?:\s+for)?|appointment confirmed(?:\s+for)?)\s*[:\-]?\s*({DATE_PATTERN})\s*(?:at|,)?\s*({TIME_PATTERN})\s*(IST|UTC|GMT)?',body,re.I)
         if match:fixed=parse_mail_date(match.group(1),match.group(2),base,match.group(3))
+    role=re.search(r'shortlisted for the\s+([^\n.]{5,100})',body,re.I)
+    if role:subject=subject+' — '+role.group(1).strip()
     return dict(status='Needs review' if not due and not fixed else 'Pending',title=subject,kind=kind,source='Gmail' if m.get('source')=='Gmail' else m.get('source','Message'),sourceId=m['id'],threadId=m.get('threadId',''),jobRefs=job_refs(body),received=iso(base),deadline=iso(due),confidence=confidence,evidence=evidence or 'No reliable explicit deadline found',minutes=min(720,length or (120 if kind in ('Assessment','Assignment') else 60)),durationEstimated=not bool(length),openingWindow=opens,fixed=iso(fixed),fixedEnd=iso(fixed_end),notes='Keep assessment links closed until ready.' if opens else '')
 def job_refs(body):return sorted(set(re.findall(r'\b(?:job|req(?:uisition)?|application)\s*(?:id|reference|number|#)\s*[:#]?\s*([A-Z0-9-]{4,})\b',body,re.I)))
 def same_thread(a,b):

@@ -22,6 +22,13 @@ class PlannerTests(unittest.TestCase):
     def test_deadline_rollover_and_utc(self):
         a=extract_mail(msg('a','Assignment','Submit by Jan 2 at 10:00 UTC.'))
         self.assertEqual(a['deadline'],'2032-01-02T15:30+05:30')
+    def test_real_wording_generalized(self):
+        a=extract_mail(msg('x','Assessment','Complete the assessment within 4 hours of opening the assessment link. If not started, the assessment link will be valid for 7 days.'))
+        self.assertEqual(a['openingWindow'],240);self.assertEqual(a['deadline'],'2032-01-05T08:00+05:30')
+        b=extract_mail(msg('y','Project','It takes about 3 hours. Please send it on your page by Wednesday, 31 December at 11:59 pm India time.'))
+        self.assertEqual(b['deadline'],'2031-12-31T23:59+05:30');self.assertEqual(b['minutes'],180)
+        c=extract_mail(msg('z','Online Assessment','Complete no later than one week from now. Section 1 takes 100 minutes; section 2 typically takes 45 minutes; section 3 takes 6 minutes. Set aside at least 2.5 hours.'))
+        self.assertEqual(c['deadline'],'2032-01-05T08:00+05:30');self.assertEqual(c['minutes'],151)
     def test_no_deadline_from_unrelated_date(self):
         self.assertEqual(extract_mail(msg('a','Assessment','Our company was founded Jan 5.'))['status'],'Needs review')
     def test_calendar_conflict_and_contiguous(self):
