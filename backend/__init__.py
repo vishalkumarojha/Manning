@@ -1,0 +1,1 @@
+"""Personalized Manning local service."""
