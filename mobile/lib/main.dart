@@ -156,10 +156,9 @@ class _WorkspaceState extends State<Workspace> {
         metric('Events',records(today['events']).length),
         metric('Approvals',today['pending'] ?? 0)
       ]))),
-    section('Tasks'), if (records(today['tasks']).isEmpty) const Text('No open tasks.'),
-    ...records(today['tasks']).map(task),
-    section('Upcoming appointments'), ...records(today['events']).map(event),
-    section('Review queue'), ...records(state['approvals']).where((a) => a['status'] == 'Pending').map(approval)
+    section('Task priorities'), ...groups(records(today['tasks']),taskGroup,task,'No open tasks'),
+    if(records(today['events']).isNotEmpty) ...[section('Upcoming appointments'), ...records(today['events']).map(event)],
+    if(records(state['approvals']).any((a)=>a['status']=='Pending')) section('Review queue'), ...records(state['approvals']).where((a) => a['status'] == 'Pending').map(approval)
   ];
   List<Widget> assistantView() => [
     heading('Ask Manning', 'Your personal context, with actions held for approval.'),
@@ -180,6 +179,15 @@ class _WorkspaceState extends State<Workspace> {
     final p = planner['plan'];
     final blocks = p is Map ? records(p['blocks']) : <Map<String, dynamic>>[];
     return [
+      picker(['Plan','Calendar','Deadlines'],planPage,(i)=>setState(()=>planPage=i)),
+      if(planPage==1) ...groups((records(state['events'])..sort((a,b)=>str(a['start']).compareTo(str(b['start'])))),
+        (e)=>str(e['status']).toLowerCase()=='cancelled' ? 'Cancelled' :
+          (DateTime.tryParse(str(e['end']))?.isBefore(DateTime.now())==true ? 'Past' : 'Scheduled'),event,'No calendar events'),
+      if(planPage==2) ...[
+        ...groups(records(state['tasks']).where((t)=>t['done']!=true).toList(),taskGroup,task,'No open tasks'),
+        ...groups(records(state['jobs']).where((j)=>str(j['deadline']).isNotEmpty).toList(),(j)=>'Job deadlines',jobRecord,'No job deadlines recorded')
+      ],
+      if(planPage==0) ...[
       heading('Adaptive planner', 'Review your proposed calendar before creating blocks.'),
       FilledButton(onPressed: busy ? null : () => post('/api/planner/generate', {'days': 7}), child: const Text('Generate 7-day plan')),
       if (p is Map) ...[
@@ -190,16 +198,85 @@ class _WorkspaceState extends State<Workspace> {
         if (p['status'] == 'Draft' && planner['stale'] != true && blocks.isNotEmpty)
           FilledButton(onPressed: busy ? null : () => confirm('Approve calendar blocks?', blocks.map((b) => '${b['title']} · ${when(b['start'])}').join('\n'),
             () => post('/api/planner/${p['id']}/approve', {'sourceIds': blocks.map((b) => b['sourceId']).toSet().toList()})), child: const Text('Review and approve schedule')),
-      ]
+      ]]
     ];
   }
-  List<Widget> jobsView() => [
-    heading('Opportunities', 'Personalized matches and application history.'),
+  int jobPage = 0;
+  int workspacePage = 0;
+  int planPage = 0;
+
+  Widget picker(List<String> labels, int selected, ValueChanged<int> choose) =>
+    Padding(padding:const EdgeInsets.only(bottom:12),child:Wrap(spacing:8,runSpacing:4,children:[
+      for(var i=0;i<labels.length;i++) ChoiceChip(label:Text(labels[i]),selected:selected==i,
+        showCheckmark:false,onSelected:(_)=>choose(i))
+    ]));
+
+  List<Widget> groups(List<Map<String,dynamic>> rows, String Function(Map<String,dynamic>) label,
+      Widget Function(Map<String,dynamic>) render, String empty) {
+    final buckets = <String,List<Map<String,dynamic>>>{};
+    for(final row in rows) {
+      final name = label(row).trim();
+      (buckets[name.isEmpty ? 'Unclassified' : name] ??= []).add(row);
+    }
+    if(rows.isEmpty) return [card(empty,'')];
+    return [for(final entry in buckets.entries)
+      Card(child:ExpansionTile(key:ValueKey('$tab/$workspacePage/$jobPage/${entry.key}'),
+        title:Text(entry.key,style:const TextStyle(fontWeight:FontWeight.bold)),
+        trailing:badge(entry.value.length.toString()), initiallyExpanded:buckets.length==1,
+        childrenPadding:const EdgeInsets.symmetric(horizontal:8),
+        children:entry.value.map(render).toList()))];
+  }
+
+  String taskGroup(Map<String,dynamic> t) {
+    if(t['done']==true) return 'Completed';
+    final due = DateTime.tryParse(str(t['due']))?.toLocal();
+    if(due==null) return 'No confirmed date';
+    final now = DateTime.now();
+    if(DateUtils.isSameDay(due,now)) return 'Due today';
+    return due.isBefore(now) ? 'Overdue' : 'Upcoming';
+  }
+
+  String fileGroup(Map<String,dynamic> d) {
+    final name = str(d['name']).toLowerCase();
+    if(RegExp(r'cover[ _-]*letter').hasMatch(name)) return 'Cover letters';
+    if(RegExp(r'r[eé]sum[eé]|(^|[^a-z])cv([^a-z]|$)').hasMatch(name)) return 'Résumés';
+    if(name.contains('certificate')) return 'Certificates';
+    return 'Other files';
+  }
+
+  Widget jobRecord(Map<String,dynamic> j) {
+    final ids = j['documentIds'];
+    final files = records(state['docs']).where((d)=>ids is List && ids.contains(d['id']));
+    return card(str(j['title']),[j['company'],j['location']].map(str).where((s)=>s.isNotEmpty).join(' · '),
+      extra:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        if(str(j['deadline']).isNotEmpty) Text('Deadline · ${j['deadline']}'),
+        if(str(j['notes']).isNotEmpty) Text(str(j['notes'])),
+        for(final d in files) Text('Attached · ${d['name']}'),
+        if(Uri.tryParse(str(j['url']))?.scheme=='https')
+          TextButton(onPressed:()=>launchUrl(Uri.parse(str(j['url'])),mode:LaunchMode.externalApplication),child:const Text('Open listing'))
+      ]));
+  }
+
+  List<Widget> jobsView() {
+    final jobs = records(state['jobs']);
+    final matches = recommendations.where((r)=>r['job'] is Map && r['job']['status']=='Discovered').toList();
+    final tracked = jobs.where((j)=>!['Discovered','Skipped'].contains(j['status'])).toList();
+    final skipped = jobs.where((j)=>j['status']=='Skipped').toList();
+    return [
+    picker(['Discover','Tracker (${tracked.length})','Skipped (${skipped.length})'],jobPage,(i)=>setState(()=>jobPage=i)),
+    if(jobPage==1) ...[
+      heading('Application tracker','Approved means ready to submit. Only mark a role applied after submission.'),
+      ...groups(tracked,(j)=>str(j['status']),jobRecord,'No tracked applications')
+    ] else if(jobPage==2) ...[
+      if(skipped.isEmpty) card('No skipped roles',''),
+      ...skipped.map(jobRecord)
+    ] else ...[
     if (state['daily_discovery'] is Map)
       card('Daily shortlist · 10 AM IST', '${state['daily_discovery']['day']} · ${state['daily_discovery']['total_matches']} matching records. Portal imports and alerts only.'),
     FilledButton(onPressed: busy ? null : () => post('/api/discovery/run'), child: const Text('Refresh daily shortlist')),
     OutlinedButton(onPressed: busy ? null : () => post('/api/discovery/settings', {'enabled': state['discovery_enabled'] != true}), child: Text(state['discovery_enabled'] == true ? 'Disable daily shortlist' : 'Enable daily shortlist')),
-    ...recommendations.map((r) {
+    section('Ranked matches · ${matches.length}'),
+    ...matches.map((r) {
       final j = r['job'] as Map;
       return card(str(j['title']), '${j['company']} · ${r['score']}% match',
         extra: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -214,13 +291,21 @@ class _WorkspaceState extends State<Workspace> {
             () => post('/api/proposals', {'kind': 'prepare_job', 'payload': {'job_id': j['id']}})), child: const Text('Propose application'))
         ]));
     }),
-    section('Application history'), ...records(state['jobs']).map((j) => card(str(j['title']), str(j['company']), extra: badge(str(j['status']))))
+    ...groups(jobs.where((j)=>j['status']=='Discovered' && !matches.any((r)=>r['job']['id']==j['id'])).toList(),
+      (j)=>'Other discovered roles',jobRecord,'No additional discoveries')
+    ]
   ];
+  }
+
   List<Widget> moreView() => [
-    heading('Workspace', 'Your connected information and app settings.'),
-    section('All tasks'), ...records(state['tasks']).map(task),
-    section('Smart inbox'), ...records(state['messages']).map((m) => card(str(m['subject']), '${m['category']} · ${m['date']}')),
-    section('Documents'), ...records(state['docs']).map((d) => card(str(d['name']), 'Private document')),
+    picker(['Tasks','Inbox','Documents','Decisions','Settings'],workspacePage,(i)=>setState(()=>workspacePage=i)),
+    if(workspacePage==0) ...groups(records(state['tasks']),taskGroup,task,'No tasks yet'),
+    if(workspacePage==1) ...groups(records(state['messages']),(m)=>m['securityFlag']==true ? 'Security review' : str(m['category']),
+      (m)=>card(str(m['subject']),str(m['date'])),'No imported messages'),
+    if(workspacePage==2) ...groups(records(state['docs']),fileGroup,
+      (d)=>card(str(d['name']),d['size'] is num ? '${(d['size']/1024).ceil()} KB' : 'Private document'),'No documents'),
+    if(workspacePage==3) ...groups(records(state['approvals']),(a)=>str(a['status']),approval,'No decisions'),
+    if(workspacePage==4) ...[
     section('App updates'), card('Manning $_version', 'Open the private GitHub release page to check for newer signed builds.',
       extra: OutlinedButton(onPressed: () async {
         if (!await launchUrl(Uri.parse(_releases), mode: LaunchMode.externalApplication) && mounted) {
@@ -228,8 +313,9 @@ class _WorkspaceState extends State<Workspace> {
         }
       }, child: const Text('Check releases'))),
     OutlinedButton(onPressed: busy ? null : () => run(() async {
-      try { await api!.logout(); } finally { if (mounted) setState(() { api = null; state = {}; planner = {}; today = {}; recommendations = []; reply = ''; tab = 0; }); }
+      try { await api!.logout(); } finally { if (mounted) setState(() { api = null; state = {}; planner = {}; today = {}; recommendations = []; reply = ''; tab = 0; jobPage=0; planPage=0; workspacePage=0; }); }
     }), child: const Text('Sign out'))
+    ]
   ];
 
   Widget metric(String name, Object value) => Expanded(child:Column(children:[
@@ -307,7 +393,7 @@ class _WorkspaceState extends State<Workspace> {
                   style:const TextStyle(color:Colors.white,fontSize:26,fontWeight:FontWeight.bold))
               ])),
               if(signedIn) IconButton(onPressed:busy ? null : ()=>run(refresh),icon:const Icon(Icons.refresh,color:Colors.white),tooltip:'Refresh'),
-              if(signedIn) IconButton(onPressed:()=>setState(()=>tab=4),tooltip:'Workspace settings',
+              if(signedIn) IconButton(onPressed:()=>setState(() {tab=4; workspacePage=4;}),tooltip:'Workspace settings',
                 icon:const CircleAvatar(backgroundColor:Colors.white,child:Icon(Icons.person_outline,color:Color(0xff5044ca))))
             ]),
             if(signedIn && tab==0) ...[
