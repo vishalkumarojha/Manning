@@ -149,3 +149,19 @@ python scripts/check_private.py
 | Google sync / free model inference | Requires authorized credentials and live testing |
 
 No paid service or automatic external submissions are required for the local workflow. Live free-service quotas, terms, provider availability and account authorization can change.
+
+### Hosted workspace readiness
+
+Configure `MANNING_MODE=supabase`, `SUPABASE_URL` and
+`SUPABASE_PUBLISHABLE_KEY` in Vercel (see `.env.example`). Apply the SQL
+migration and provision an authorized Supabase Auth user before signing in.
+Do not use a service-role key. Optional scheduler and AI credentials should
+remain unset until the corresponding integrations are authorized and tested.
+
+The browser reads an authenticated `GET /api/workspace` snapshot rather than
+making six independent data requests. The snapshot includes recommendations,
+inbox, today, planner and connection status from the same database state.
+It is never cached. An unconfigured deployment must show a setup message,
+not sample jobs or a false sign-in success. On a configured deployment,
+verify real sign-in, data persistence, another-device readback and sign-out
+before marking the production integration ready.

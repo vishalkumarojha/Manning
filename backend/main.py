@@ -232,8 +232,9 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
     @app.post('/api/discovery/run')
     def discovery_run():return run_discovery()
     @app.get('/api/recommendations')
-    def recommendations():
-        s=db.read();ranked=[dict(job=j,**score(j,s['profile'],s.get('feedback',{}))) for j in s['jobs'] if j['status']=='Discovered' and not flagged(j,('title','description','company'))]
+    def recommendations():return ranked_jobs(db.read())
+    def ranked_jobs(s):
+        ranked=[dict(job=j,**score(j,s['profile'],s.get('feedback',{}))) for j in s['jobs'] if j['status']=='Discovered' and not flagged(j,('title','description','company'))]
         return sorted(ranked,key=lambda j:j['score'],reverse=True)
     @app.post('/api/preferences/feedback')
     def feedback(p:FeedbackInput):
@@ -279,14 +280,16 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
         def run(s):s['autoscan']=p.get('enabled') is True;return {'enabled':s['autoscan'],'interval_minutes':15}
         return db.mutate(run)
     @app.get('/api/today')
-    def today():
-        s=db.read();day=dt.datetime.now(dt.timezone.utc).date().isoformat()
+    def today():return today_summary(db.read())
+    def today_summary(s):
+        day=dt.datetime.now(dt.timezone.utc).date().isoformat()
         tasks=sorted([t for t in s['tasks'] if not t['done']],key=lambda t:(t.get('due') or '9999',t.get('priority')!='high'))
         events=sorted([e for e in s['events'] if e['start'][:10]>=day and e.get('status')!='cancelled'],key=lambda e:e['start'])
         return {'tasks':tasks[:30],'events':events[:20],'overdue':sum(bool(t.get('due')) and t['due'][:10]<day for t in tasks),'pending':sum(a['status']=='Pending' for a in s['approvals']),'jobs':len(s['jobs']),'inbox':len(smart_actions(s))}
     @app.get('/api/planner')
-    def planner_state():
-        s=db.read();p=s.get('planner_plan');return {'plan':p,'stale':bool(p and p['fingerprint']!=adaptive.fingerprint(s) and p['status']=='Draft'),'auto':bool(s.get('planner_auto'))}
+    def planner_state():return planner_summary(db.read())
+    def planner_summary(s):
+        p=s.get('planner_plan');return {'plan':p,'stale':bool(p and p['fingerprint']!=adaptive.fingerprint(s) and p['status']=='Draft'),'auto':bool(s.get('planner_auto'))}
     @app.post('/api/planner/generate')
     def planner_generate(p:dict):
         return db.mutate(lambda s:adaptive.generate(s,start=p.get('start'),days=p.get('days',7),work_start=p.get('workStart',9),work_end=p.get('workEnd',21)))
@@ -424,6 +427,12 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
         from .cloud_google import configured
         hosted=cloud and db.access()[1]==os.getenv('MANNING_CRON_USER_ID') and configured()
         return {'google':{'credentials_present':not cloud and (ROOT/'local'/'credentials.json').exists(),'token_present':bool(hosted or (not cloud and (ROOT/'local'/'token.json').exists())),'scope':'read-only Gmail snippets and primary calendar','requires_local_oauth':not cloud,'hosted_read_only':bool(hosted),'mail_send_authorized':not cloud and (ROOT/'local'/'mail_token.json').exists(),'calendar_write_authorized':not cloud and (ROOT/'local'/'calendar_token.json').exists()},'phone':{'mode':'selected JSON or text import','native_companion':False},'job_portals':{'mode':'public board scan or approved alert import','authenticated_scraping':False}}
+    @app.get('/api/workspace')
+    def workspace():
+        # One authenticated snapshot rather than six concurrent database reads.
+        s=db.read()
+        return {'state':s,'recommendations':ranked_jobs(s),'inbox':smart_actions(s),
+                'integrations':integrations(),'today':today_summary(s),'planner':planner_summary(s)}
     @app.post('/api/integrations/google/sync')
     def google_sync():return do_google_sync()
     @app.put('/api/integrations/google/autosync')
@@ -532,6 +541,6 @@ def create_app(db_path=None,model=None,scanner=None,background=True,cloud_store=
             st['chats'].extend([dict(role='user',content=p.message,date=now()),dict(role='assistant',content=reply,mode=mode,proposalIds=[a['id'] for a in proposals],date=now())]);st['chats']=st['chats'][-100:]
             return dict(reply=reply,mode=mode,proposals=proposals)
         return db.mutate(run)
-    app.mount('/',StaticFiles(directory=ROOT/'public',html=True),name='web')
+    if (ROOT/'public').is_dir():app.mount('/',StaticFiles(directory=ROOT/'public',html=True),name='web')
     return app
-app=create_app() if not os.getenv('VERCEL') or os.getenv('MANNING_MODE')=='supabase' else None
+app=create_app() if not os.getenv('VERCEL') else None

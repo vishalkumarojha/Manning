@@ -13,4 +13,5 @@ else:
     def health():return {'status':'configuration_required','mode':'setup','database':'not connected','version':'0.4.1'}
     @app.api_route('/api/{path:path}',methods=['GET','POST','PUT','PATCH','DELETE'])
     def setup(path:str):return JSONResponse({'detail':'Connect and configure Supabase before using the hosted application'},status_code=503)
-    app.mount('/',StaticFiles(directory=Path(__file__).parent/'public',html=True),name='web')
+    if (Path(__file__).parent/'public').is_dir():
+        app.mount('/',StaticFiles(directory=Path(__file__).parent/'public',html=True),name='web')

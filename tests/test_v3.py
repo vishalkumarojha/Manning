@@ -81,6 +81,17 @@ class CloudTests(unittest.TestCase):
     def test_auth_cookies_and_unauthenticated_blocked(self):
         self.assertEqual(self.c.get('/api/state').status_code,401);self.assertEqual(self.c.get('/api/health').json()['database'],'supabase')
         r=self.c.post('/api/auth/login',json={'email':'test@example.org','password':'fixture'});self.assertIn('HttpOnly',r.headers['set-cookie']);self.assertIn('Secure',r.headers['set-cookie']);self.assertEqual(self.c.get('/api/state').status_code,200)
+    def test_workspace_snapshot_matches_existing_routes_and_is_private(self):
+        self.assertEqual(self.c.get('/api/workspace').status_code,401)
+        self.post('/jobs',JOB)
+        response=self.get('/workspace')
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.headers['cache-control'],'no-store')
+        snapshot=response.json()
+        self.assertEqual(snapshot['state'],self.get('/state').json())
+        for key,path in [('recommendations','/recommendations'),('inbox','/inbox/actions'),('today','/today'),('planner','/planner'),('integrations','/integrations')]:
+            self.assertEqual(snapshot[key],self.get(path).json())
+        self.assertEqual(self.get('/workspace','token-two').json()['state']['jobs'],[])
     def test_cloud_isolation_and_concurrency_retry(self):
         self.post('/jobs',JOB);self.assertEqual(len(self.get('/state').json()['jobs']),1);self.assertEqual(self.get('/state','token-two').json()['jobs'],[])
         self.assertEqual(self.get('/state','invalid').status_code,401);self.assertEqual(self.c.post('/api/jobs',json=JOB,headers={**self.headers(),'Origin':'https://evil.example'}).status_code,403)
